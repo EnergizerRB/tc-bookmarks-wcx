@@ -42,6 +42,20 @@ table against it, so a new entry point must be added there too.
   everything below it.
 - `tHeaderDataExW::FileTime` is a DOS timestamp with the date in the high word
   (`date << 16 | time`).
+- Renaming inside the archive (F6/Shift+F6) is not possible for a WCX plugin.
+  Total Commander shows "Function not supported!" and never calls the plugin:
+  the log stays silent and even `CanYouHandleThisFileW` is not reached. The
+  capability mask is not the reason. Masks 79, 111, 223 and 65279, a mask cached
+  in `[PackerPlugins64]`, and stubs for `StartMemPack`/`PackToMem`/`DoneMemPack`,
+  `ConfigurePacker`, `GetPackerFileExt` and `GetBackgroundFlags` all give the
+  same answer, while the 7-Zip plugin renames with the same mask of 79. The
+  deciding factor is the format: TC renames only what it can write itself. A 7z
+  archive opened through the 7-Zip plugin (its Alt+Enter page reads
+  `Packer: 7zip (dll)`) renames fine, a RAR archive in TC's read-only unpacker
+  does not. The WCX API has no rename entry point even in SDK 2.21, so this is a
+  Total Commander limitation, not something the plugin can fix. The practical
+  route is F5 the bookmark out, rename the copy, F5 it back in and F8 the old
+  entry.
 
 ## Testing
 
