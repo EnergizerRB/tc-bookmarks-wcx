@@ -125,23 +125,21 @@ jobs:
             -Wl,--kill-at
           ls -l places_wdx.wdx64 places_wdx.wdx
 
-      - name: Verify exported WCX entry points
+      - name: Verify exported plugin entry points
         shell: msys2 {0}
         run: |
           set -e
           exec 2>&1
-          for pair in "places_wcx.wcx64:objdump:places_wcx.def" \
-                      "places_wcx.wcx:mingw32-objdump:places_wcx.def" \
-                      "places_wdx.wdx64:objdump:places_wdx.def" \
-                      "places_wdx.wdx:mingw32-objdump:places_wdx.def"; do
+          # Absolute paths: the 32-bit objdump cannot read the 64-bit DLLs, and a
+          # PATH change would leak into the following iterations.
+          for pair in "places_wcx.wcx64:/mingw64/bin/objdump:places_wcx.def" \
+                      "places_wcx.wcx:/mingw32/bin/objdump:places_wcx.def" \
+                      "places_wdx.wdx64:/mingw64/bin/objdump:places_wdx.def" \
+                      "places_wdx.wdx:/mingw32/bin/objdump:places_wdx.def"; do
             file="${pair%%:*}"
             rest="${pair#*:}"
             tool="${rest%%:*}"
             defs="${rest##*:}"
-            if [ "$tool" = "mingw32-objdump" ]; then
-              tool=/mingw32/bin/objdump
-              PATH=/mingw32/bin:$PATH
-            fi
             echo "== $file =="
             test -f "$file"
             dump="$($tool -p "$file" | tr -d '\r')"
