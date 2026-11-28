@@ -42,6 +42,18 @@ table against it, so a new entry point must be added there too.
   everything below it.
 - `tHeaderDataExW::FileTime` is a DOS timestamp with the date in the high word
   (`date << 16 | time`).
+- The panel only carries name, size, date and attributes, so that is all a WCX
+  can put in front of the user. `ReadHeaderExW` therefore reports the date of the
+  last visit in `FileTime` (falling back to the date the bookmark was added) and
+  writes the details into the per-entry comment: `url | visits: N | last: ... |
+  added: ...` for bookmarks, `folder | entries: N | added: ...` for folders.
+  Total Commander hands the comment buffer in `CmtBuf`/`CmtBufSize`, so both must
+  be saved before `ZeroMemory` wipes the header. Whether TC shows that comment
+  for plugin archives in its comment column (`[=tc.comment]`) still needs a check
+  on Windows.
+- Optional profile columns (`position`, `dateAdded`, `visit_count`,
+  `last_visit_date`) are probed with `HasColumn` and replaced by constants when a
+  profile is too old, so a partial schema still produces a listing.
 - Renaming inside the archive (F6/Shift+F6) is not possible for a WCX plugin.
   Total Commander shows "Function not supported!" and never calls the plugin:
   the log stays silent and even `CanYouHandleThisFileW` is not reached. The

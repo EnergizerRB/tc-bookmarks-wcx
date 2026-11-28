@@ -162,6 +162,9 @@ static_assert(sizeof(tOpenArchiveDataA) == 28, "wcxhead.h layout");
 
 #define WCX_EXPORT extern "C" __declspec(dllexport)
 
+// Defined further down; the listing query needs it before that point.
+bool HasColumn(sqlite3* db, const char* table, const char* column);
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -215,6 +218,17 @@ std::wstring AnsiToWide(const char* s) {
   return out;
 }
 
+std::string WideToAnsi(const std::wstring& s) {
+  if (s.empty()) return std::string();
+  int len = WideCharToMultiByte(CP_ACP, 0, s.c_str(), (int)s.size(), nullptr, 0,
+                                nullptr, nullptr);
+  if (len <= 0) return std::string();
+  std::string out((size_t)len, '\0');
+  WideCharToMultiByte(CP_ACP, 0, s.c_str(), (int)s.size(), &out[0], len, nullptr,
+                      nullptr);
+  return out;
+}
+
 DWORD CurrentDosTime() {
   SYSTEMTIME st;
   GetLocalTime(&st);
@@ -239,6 +253,17 @@ DWORD DosTimeFromFirefoxMicros(sqlite3_int64 micros) {
   if (!FileTimeToLocalFileTime(&ft, &local)) return CurrentDosTime();
   if (!FileTimeToDosDateTime(&local, &date, &time)) return CurrentDosTime();
   return ((DWORD)date << 16) | time;
+}
+
+std::wstring FormatDosTime(DWORD dosTime) {
+  if (dosTime == 0) return std::wstring();
+  const WORD date = HIWORD(dosTime);
+  const WORD time = LOWORD(dosTime);
+  wchar_t buf[32];
+  swprintf(buf, 32, L"%04u-%02u-%02u %02u:%02u", (unsigned)(1980 + (date >> 9)),
+           (unsigned)((date >> 5) & 0x0F), (unsigned)(date & 0x1F),
+           (unsigned)(time >> 11), (unsigned)((time >> 5) & 0x3F));
+  return std::wstring(buf);
 }
 
 bool IsReservedDeviceName(const std::wstring& name) {
@@ -550,7 +575,9 @@ sqlite3* OpenCopiedDatabase(const std::wstring& src, const std::wstring& baseDir
 struct Entry {
   std::wstring path;    // relative path inside the archive, backslash separated
   std::string content;  // .url payload
+  std::wstring info;    // what the panel shows as the entry comment
   DWORD dosTime = 0;
+  DWORD lastVisit = 0;
   sqlite3_int64 nodeId = 0;  // row in moz_bookmarks, used by delete and rename
   bool isDirectory = false;
 };
@@ -606,6 +633,9 @@ struct Node {
   std::wstring title;
   std::wstring url;
   DWORD dosTime = 0;
+  DWORD lastVisit = 0;
+  sqlite3_int64 visitCount = -1;  // -1 when the profile has no visit_count
+  sqlite3_int64 addedMicros = 0;
 };
 
 std::wstring ColumnText(sqlite3_stmt* st, int col) {
@@ -620,10 +650,34 @@ std::wstring BookmarkBaseName(const Node& node) {
   return base.empty() ? std::wstring(L"Bookmark") : base;
 }
 
+const size_t kUnknownChildCount = (size_t)-1;
+
+std::wstring BookmarkInfo(const Node& node) {
+  std::wstring info = node.url;
+  if (node.visitCount >= 0) {
+    info += L" | visits: " + std::to_wstring(node.visitCount);
+  }
+  const std::wstring last = FormatDosTime(node.lastVisit);
+  if (!last.empty()) info += L" | last: " + last;
+  if (node.addedMicros > 0) info += L" | added: " + FormatDosTime(node.dosTime);
+  return info;
+}
+
+std::wstring FolderInfo(const Node& node, size_t childCount) {
+  std::wstring info = L"folder";
+  if (childCount != kUnknownChildCount) {
+    info += L" | entries: " + std::to_wstring((unsigned long long)childCount);
+  }
+  if (node.addedMicros > 0) info += L" | added: " + FormatDosTime(node.dosTime);
+  return info;
+}
+
 Entry MakeFolderEntry(const Node& node, const std::wstring& name,
-                      const std::wstring& parentPath) {
+                      const std::wstring& parentPath,
+                      size_t childCount = kUnknownChildCount) {
   Entry dir;
   dir.path = parentPath + name + L"\\";
+  dir.info = FolderInfo(node, childCount);
   dir.dosTime = node.dosTime;
   dir.nodeId = node.id;
   dir.isDirectory = true;
@@ -634,7 +688,9 @@ Entry MakeBookmarkEntry(const Node& node, const std::wstring& name,
                         const std::wstring& parentPath) {
   Entry file;
   file.path = parentPath + name;
+  file.info = BookmarkInfo(node);
   file.dosTime = node.dosTime;
+  file.lastVisit = node.lastVisit;
   file.nodeId = node.id;
   file.content = "[InternetShortcut]\r\nURL=" + WideToUtf8(node.url) + "\r\n";
   return file;
@@ -660,7 +716,10 @@ void EmitTree(const std::map<sqlite3_int64, Node>& nodes,
       std::wstring base = SanitizeName(node.title.empty() ? L"Folder" : node.title);
       std::wstring name = UniqueName(base, L"", used);
       if (folderIds) (*folderIds)[ToLower(parentPath + name)] = childId;
-      out.push_back(MakeFolderEntry(node, name, parentPath));
+      const std::map<sqlite3_int64, std::vector<sqlite3_int64> >::const_iterator cit =
+          children.find(childId);
+      const size_t childCount = (cit == children.end()) ? 0 : cit->second.size();
+      out.push_back(MakeFolderEntry(node, name, parentPath, childCount));
       EmitTree(nodes, children, childId, parentPath + name + L"\\", out, depth + 1,
                folderIds);
     } else if (node.type == 1) {  // bookmark
@@ -721,26 +780,30 @@ bool BuildEntries(sqlite3* db, std::vector<Entry>& out, int* bookmarkRows,
                   std::string& error, bool* readError,
                   std::map<std::wstring, sqlite3_int64>* folderIds = nullptr) {
   if (readError) *readError = false;
-  static const char* kSqlWithOrder =
-      "SELECT b.id, b.parent, b.type, b.title, p.url, b.dateAdded "
-      "FROM moz_bookmarks b LEFT JOIN moz_places p ON p.id = b.fk "
-      "ORDER BY b.parent, b.position";
-  static const char* kSqlPlain =
-      "SELECT b.id, b.parent, b.type, b.title, p.url, 0 "
-      "FROM moz_bookmarks b LEFT JOIN moz_places p ON p.id = b.fk";
+  // Old profiles lack position, dateAdded, visit_count or last_visit_date, so
+  // every optional column is probed instead of losing the whole listing.
+  const bool hasPosition = HasColumn(db, "moz_bookmarks", "position");
+  const bool hasDateAdded = HasColumn(db, "moz_bookmarks", "dateAdded");
+  const bool hasVisitCount = HasColumn(db, "moz_places", "visit_count");
+  const bool hasLastVisit = HasColumn(db, "moz_places", "last_visit_date");
+
+  std::string sql = "SELECT b.id, b.parent, b.type, b.title, p.url, ";
+  sql += hasDateAdded ? "b.dateAdded" : "0";
+  sql += ", ";
+  sql += hasVisitCount ? "p.visit_count" : "-1";
+  sql += ", ";
+  sql += hasLastVisit ? "p.last_visit_date" : "0";
+  sql += " FROM moz_bookmarks b LEFT JOIN moz_places p ON p.id = b.fk";
+  if (hasPosition) sql += " ORDER BY b.parent, b.position";
 
   if (bookmarkRows) *bookmarkRows = CountRows(db, "SELECT count(*) FROM moz_bookmarks");
 
   sqlite3_stmt* st = nullptr;
-  if (sqlite3_prepare_v2(db, kSqlWithOrder, -1, &st, nullptr) != SQLITE_OK) {
+  if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) {
     if (st) sqlite3_finalize(st);
-    st = nullptr;
-    if (sqlite3_prepare_v2(db, kSqlPlain, -1, &st, nullptr) != SQLITE_OK) {
-      if (st) sqlite3_finalize(st);
-      error = std::string("cannot read moz_bookmarks: ") + sqlite3_errmsg(db);
-      if (readError) *readError = true;
-      return false;
-    }
+    error = std::string("cannot read moz_bookmarks: ") + sqlite3_errmsg(db);
+    if (readError) *readError = true;
+    return false;
   }
 
   std::map<sqlite3_int64, Node> nodes;
@@ -753,7 +816,11 @@ bool BuildEntries(sqlite3* db, std::vector<Entry>& out, int* bookmarkRows,
     node.type = sqlite3_column_int(st, 2);
     node.title = ColumnText(st, 3);
     node.url = ColumnText(st, 4);
-    node.dosTime = DosTimeFromFirefoxMicros(sqlite3_column_int64(st, 5));
+    node.addedMicros = sqlite3_column_int64(st, 5);
+    node.dosTime = DosTimeFromFirefoxMicros(node.addedMicros);
+    node.visitCount = sqlite3_column_int64(st, 6);
+    const sqlite3_int64 lastVisit = sqlite3_column_int64(st, 7);
+    node.lastVisit = lastVisit > 0 ? DosTimeFromFirefoxMicros(lastVisit) : 0;
     if (node.type != 1 && node.type != 2) continue;
     nodes[node.id] = node;
     children[node.parent].push_back(node.id);
@@ -777,7 +844,10 @@ bool BuildEntries(sqlite3* db, std::vector<Entry>& out, int* bookmarkRows,
     if (folderIds) (*folderIds)[ToLower(root.name)] = it->second;
     Node rootNode;
     rootNode.id = it->second;
-    out.push_back(MakeFolderEntry(rootNode, root.name, std::wstring()));
+    const std::map<sqlite3_int64, std::vector<sqlite3_int64> >::const_iterator cit =
+        children.find(it->second);
+    out.push_back(MakeFolderEntry(rootNode, root.name, std::wstring(),
+                                  (cit == children.end()) ? 0 : cit->second.size()));
     EmitTree(nodes, children, it->second, std::wstring(root.name) + L"\\", out, 0,
              folderIds);
   }
@@ -791,7 +861,10 @@ bool BuildEntries(sqlite3* db, std::vector<Entry>& out, int* bookmarkRows,
       if (node.type != 2 || node.parent != 1) continue;
       std::wstring base = SanitizeName(node.title.empty() ? L"Folder" : node.title);
       if (folderIds) (*folderIds)[ToLower(base)] = it->first;
-      out.push_back(MakeFolderEntry(node, base, std::wstring()));
+      const std::map<sqlite3_int64, std::vector<sqlite3_int64> >::const_iterator cit =
+          children.find(it->first);
+      out.push_back(MakeFolderEntry(node, base, std::wstring(),
+                                    (cit == children.end()) ? 0 : cit->second.size()));
       EmitTree(nodes, children, it->first, base + L"\\", out, 0, folderIds);
     }
   }
@@ -1232,7 +1305,12 @@ WCX_EXPORT int __stdcall ReadHeaderExW(HANDLE hArcData, tHeaderDataExW* HeaderDa
 
   const Entry& entry = handle->entries[handle->index++];
   handle->lastIndex = handle->index - 1;
+  // Total Commander hands in the comment buffer, so it must survive the wipe.
+  char* cmtBuf = HeaderData->CmtBuf;
+  int cmtBufSize = HeaderData->CmtBufSize;
   ZeroMemory(HeaderData, sizeof(*HeaderData));
+  HeaderData->CmtBuf = cmtBuf;
+  HeaderData->CmtBufSize = cmtBufSize;
   lstrcpynW(HeaderData->ArcName, handle->archiveName.c_str(), 1024);
   lstrcpynW(HeaderData->FileName, entry.path.c_str(), 1024);
 
@@ -1244,14 +1322,23 @@ WCX_EXPORT int __stdcall ReadHeaderExW(HANDLE hArcData, tHeaderDataExW* HeaderDa
   HeaderData->UnpSize = size;
   HeaderData->HostOS = 0;
   HeaderData->FileCRC = 0;
-  HeaderData->FileTime = (int)entry.dosTime;
+  HeaderData->FileTime = (int)(entry.lastVisit ? entry.lastVisit : entry.dosTime);
   HeaderData->UnpVer = 1;
   HeaderData->Method = 0;
   HeaderData->FileAttr = entry.isDirectory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
-  HeaderData->CmtBuf = nullptr;
-  HeaderData->CmtBufSize = 0;
   HeaderData->CmtSize = 0;
   HeaderData->CmtState = 0;
+  if (HeaderData->CmtBuf && HeaderData->CmtBufSize > 1 && !entry.info.empty()) {
+    const std::string text = WideToAnsi(entry.info);
+    int len = (int)text.size();
+    if (len > HeaderData->CmtBufSize - 1) len = HeaderData->CmtBufSize - 1;
+    if (len > 0) {
+      memcpy(HeaderData->CmtBuf, text.data(), (size_t)len);
+      HeaderData->CmtBuf[len] = 0;
+      HeaderData->CmtSize = len + 1;
+      HeaderData->CmtState = 1;
+    }
+  }
   return E_SUCCESS;
 }
 
