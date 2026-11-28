@@ -53,9 +53,14 @@ table against it, so a new entry point must be added there too.
   archive opened through the 7-Zip plugin (its Alt+Enter page reads
   `Packer: 7zip (dll)`) renames fine, a RAR archive in TC's read-only unpacker
   does not. The WCX API has no rename entry point even in SDK 2.21, so this is a
-  Total Commander limitation, not something the plugin can fix. The practical
-  route is F5 the bookmark out, rename the copy, F5 it back in and F8 the old
-  entry.
+  Total Commander limitation, not something the plugin can fix.
+- Renaming still works through the copy machinery, in one dialog: select the
+  entry, press F6 (F5 works too), and type the full target path *inside the same
+  archive* with the new name, e.g.
+  `Z:\...\bookmarks.places\Folder\New name.url`. TC unpacks the entry to a temp
+  file, calls `PackFilesW` with the new name and `DeleteFilesW` for the old one,
+  so the bookmark is renamed. The long way, when the dialog is not an option,
+  is F5 out, Shift+F6 on the copy, F5 back in and F8 on the old entry.
 
 ## Testing
 
