@@ -1,0 +1,12 @@
+; Export list of the WDX content plugin.
+;
+; Total Commander resolves the entry points by name, so they are listed instead
+; of relying on compiler decoration rules. -Wl,--kill-at strips the stdcall
+; decoration (@N) the compiler would otherwise append.
+
+EXPORTS
+    ContentSetDefaultParams
+    ContentGetDetectString
+    ContentGetSupportedField
+    ContentGetValue
+    ContentGetValueW

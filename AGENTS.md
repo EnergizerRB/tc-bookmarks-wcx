@@ -74,6 +74,27 @@ table against it, so a new entry point must be added there too.
   so the bookmark is renamed. The long way, when the dialog is not an option,
   is F5 out, Shift+F6 on the copy, F5 back in and F8 on the old entry.
 
+## Content plugin (WDX)
+
+`places_wdx.cpp` builds `places_wdx.wdx64` and `places_wdx.wdx`, a content
+plugin with the fields `url`, `title`, `folder`, `host` (text), `visits`
+(numeric) and `lastvisit`, `added` (datetime). It never opens the profile: the
+packer plugin writes a `[Places]` section into every `.url` it produces
+(`Title`, `Folder`, `Visits`, `LastVisit`, `Added`, `Id`), and the content plugin
+parses whatever file Total Commander hands over. The dates are stored as local
+`YYYY-MM-DD hh:mm`, while TC wants UTC `FILETIME`, so `LocalFileTimeToFileTime`
+runs on the way out. Windows ignores the extra section, so the files stay valid
+`.url` shortcuts.
+
+The detection string is `EXT="URL"`, so the plugin answers only for `.url` files.
+It is registered in `wincmd.ini` as `[ContentPlugins] 0=...\places_wdx.wdx64`,
+and columns are addressed as `[=places_wdx.url]`, `[=places_wdx.visits]` and so
+on. Every call is logged (the first 200 only) to `%TEMP%\places_wdx.log`; that
+log is how to find out whether TC queries content plugins for entries *inside* an
+archive, which the SDK docs suggest it does not (they point at
+`contflags_passthrough_size_float` as the workaround for archives). Inside the
+archive the per-entry comment therefore stays the channel that always works.
+
 ## Testing
 
 Total Commander runs under Wine for manual checks: install the plugin, point it

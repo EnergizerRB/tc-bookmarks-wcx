@@ -652,6 +652,14 @@ std::wstring BookmarkBaseName(const Node& node) {
 
 const size_t kUnknownChildCount = (size_t)-1;
 
+std::wstring SingleLine(const std::wstring& text) {
+  std::wstring out = text;
+  for (wchar_t& c : out) {
+    if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+  }
+  return out;
+}
+
 std::wstring BookmarkInfo(const Node& node) {
   std::wstring info = node.url;
   if (node.visitCount >= 0) {
@@ -692,7 +700,28 @@ Entry MakeBookmarkEntry(const Node& node, const std::wstring& name,
   file.dosTime = node.dosTime;
   file.lastVisit = node.lastVisit;
   file.nodeId = node.id;
+
+  // The content plugin reads this section back, so the metadata has to travel
+  // inside the .url file: Total Commander never tells it which archive the file
+  // came from.
+  std::wstring folder = parentPath;
+  while (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/')) {
+    folder.pop_back();
+  }
   file.content = "[InternetShortcut]\r\nURL=" + WideToUtf8(node.url) + "\r\n";
+  file.content += "\r\n[Places]\r\n";
+  file.content += "Title=" + WideToUtf8(SingleLine(node.title)) + "\r\n";
+  file.content += "Folder=" + WideToUtf8(SingleLine(folder)) + "\r\n";
+  if (node.visitCount >= 0) {
+    file.content += "Visits=" + std::to_string((long long)node.visitCount) + "\r\n";
+  }
+  if (node.lastVisit != 0) {
+    file.content += "LastVisit=" + WideToUtf8(FormatDosTime(node.lastVisit)) + "\r\n";
+  }
+  if (node.addedMicros > 0) {
+    file.content += "Added=" + WideToUtf8(FormatDosTime(node.dosTime)) + "\r\n";
+  }
+  file.content += "Id=" + std::to_string((long long)node.id) + "\r\n";
   return file;
 }
 

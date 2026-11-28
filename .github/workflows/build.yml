@@ -1,4 +1,4 @@
-name: Build places_wcx.wcx64
+name: Build the Total Commander plugins
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build WCX plugin
+    name: Build WCX and WDX plugins
     runs-on: windows-latest
     env:
       SQLITE_DEFS: >-
@@ -106,14 +106,38 @@ jobs:
             -Wl,--kill-at
           ls -l places_wcx.wcx64 places_wcx.wcx
 
+      - name: Compile WDX plugin
+        shell: msys2 {0}
+        run: |
+          set -e
+          echo "== x86_64 =="
+          g++ -std=c++17 -O2 -Wall -Wextra -DUNICODE -D_UNICODE \
+            -shared -o places_wdx.wdx64 places_wdx.cpp places_wdx.def \
+            -static -static-libgcc -static-libstdc++ \
+            -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -Wl,-Bstatic \
+            -Wl,--kill-at
+          echo "== i686 =="
+          PATH=/mingw32/bin:$PATH /mingw32/bin/g++ -std=c++17 -O2 -Wall -Wextra \
+            -DUNICODE -D_UNICODE \
+            -shared -o places_wdx.wdx places_wdx.cpp places_wdx.def \
+            -static -static-libgcc -static-libstdc++ \
+            -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -Wl,-Bstatic \
+            -Wl,--kill-at
+          ls -l places_wdx.wdx64 places_wdx.wdx
+
       - name: Verify exported WCX entry points
         shell: msys2 {0}
         run: |
           set -e
           exec 2>&1
-          for pair in "places_wcx.wcx64:objdump" "places_wcx.wcx:mingw32-objdump"; do
+          for pair in "places_wcx.wcx64:objdump:places_wcx.def" \
+                      "places_wcx.wcx:mingw32-objdump:places_wcx.def" \
+                      "places_wdx.wdx64:objdump:places_wdx.def" \
+                      "places_wdx.wdx:mingw32-objdump:places_wdx.def"; do
             file="${pair%%:*}"
-            tool="${pair##*:}"
+            rest="${pair#*:}"
+            tool="${rest%%:*}"
+            defs="${rest##*:}"
             if [ "$tool" = "mingw32-objdump" ]; then
               tool=/mingw32/bin/objdump
               PATH=/mingw32/bin:$PATH
@@ -124,11 +148,11 @@ jobs:
 
             exported=$(sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$/p' <<<"$dump" |
                        sed '1,2d' | awk 'NF {print $NF}' | sort)
-            expected=$(sed -e 's/;.*//' places_wcx.def |
+            expected=$(sed -e 's/;.*//' "$defs" |
                        awk 'NF && $1 != "EXPORTS" {print $1}' | sort)
             echo "exported: $(echo $exported)"
             if [ "$exported" != "$expected" ]; then
-              echo "::error::$file export table differs from places_wcx.def"
+              echo "::error::$file export table differs from $defs"
               diff <(echo "$expected") <(echo "$exported") || true
               exit 1
             fi
@@ -153,4 +177,13 @@ jobs:
           path: |
             places_wcx.wcx64
             places_wcx.wcx
+          if-no-files-found: error
+
+      - name: Upload content plugin artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: places_wdx
+          path: |
+            places_wdx.wdx64
+            places_wdx.wdx
           if-no-files-found: error
